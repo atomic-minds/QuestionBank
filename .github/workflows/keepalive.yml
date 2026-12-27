@@ -1,7 +1,11 @@
-# Free Supabase projects are paused when they show too little database activity over a week.
-# Supabase says "a few user requests to the database each day" is enough, so this job asks the database
-# five small, read-only questions every day. It costs nothing: GitHub Actions is free for public repos
-# and this job runs for a few seconds. (An earlier version sent ONE request every 3 days: too little.)
+# Keeps the free Supabase project awake, and keeps THIS job from being switched off by GitHub.
+#
+# 1) Supabase pauses free projects with too little database activity. Supabase says "a few user requests
+#    to the database each day" is enough, so every day this job asks the database five small, read-only
+#    questions.
+# 2) GitHub switches off scheduled jobs in a PUBLIC repository when nobody has changed the repository for
+#    60 days. So, if the last change is older than 30 days, the job makes one tiny change (it updates the
+#    date inside .github/keepalive-heartbeat.txt). Nothing else in your project is touched.
 #
 # Setup: repo -> Settings -> Secrets and variables -> Actions -> "Variables" tab, add
 #   SUPABASE_URL              https://<project-ref>.supabase.co
@@ -10,8 +14,14 @@ name: keep-supabase-awake
 on:
   schedule:
     - cron: '17 5 * * *'      # every day (GitHub may start it a few hours late)
-  workflow_dispatch: {}       # also lets you press "Run workflow" by hand
-permissions: {}
+  workflow_dispatch:          # also lets you press "Run workflow" by hand
+    inputs:
+      force_heartbeat:
+        description: 'Make the tiny heartbeat change now (only for testing)'
+        type: boolean
+        default: false
+permissions:
+  contents: write             # only used for the tiny heartbeat change
 jobs:
   ping:
     runs-on: ubuntu-latest
@@ -37,3 +47,26 @@ jobs:
           call qb_search_questions '{"p_q": "a", "p_limit": 5}'
           call qb_search_questions '{"p_language": "bn", "p_limit": 5}'
           test "$bad" = 0
+
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Keep the repository active (one tiny change if the last one is older than 30 days)
+        env:
+          FORCE: ${{ inputs.force_heartbeat }}
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          age_days=$(( (now - last) / 86400 ))
+          echo "Last change to the repository: $age_days day(s) ago"
+          if [ "$FORCE" = "true" ] || [ "$age_days" -ge 30 ]; then
+            date -u +'%Y-%m-%d' > .github/keepalive-heartbeat.txt
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive-heartbeat.txt
+            git commit -m "Keep scheduled jobs active (automatic heartbeat)"
+            git push
+            echo "Heartbeat change saved."
+          else
+            echo "No heartbeat change needed yet."
+          fi
